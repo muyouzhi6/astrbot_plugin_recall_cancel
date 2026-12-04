@@ -468,6 +468,73 @@ class RecallCancelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg.cleanup_interval, 60)
         self.assertEqual(cfg.remove_bot_response_policy, "safe")
 
+    async def test_request_stop_triggers_430_active_event_registry_for_exact_event_only(
+        self,
+    ) -> None:
+        signal_recalled = asyncio.Event()
+        signal_sibling = asyncio.Event()
+        recalled_calls: list[str] = []
+        sibling_calls: list[str] = []
+        cancelled_tasks: list[asyncio.Task] = []
+
+        recalled_ev = FakeEvent({"message_id": "77"}, message_id="77")
+        sibling_ev = FakeEvent({"message_id": "78"}, message_id="78")
+
+        task_recalled = asyncio.create_task(asyncio.sleep(10))
+        task_sibling = asyncio.create_task(asyncio.sleep(10))
+        try:
+            registry = types.SimpleNamespace(
+                get_background_stop_signal=lambda ev: (
+                    signal_recalled if ev is recalled_ev else signal_sibling
+                ),
+                _agent_stop_callbacks={
+                    recalled_ev: {lambda: recalled_calls.append("stopped")},
+                    sibling_ev: {lambda: sibling_calls.append("stopped")},
+                },
+                _background_tasks={
+                    recalled_ev.unified_msg_origin: {
+                        task_recalled: recalled_ev,
+                        task_sibling: sibling_ev,
+                    }
+                },
+                cancel_background_task=lambda task: (
+                    cancelled_tasks.append(task),
+                    task.cancel(),
+                ),
+            )
+            utils_pkg = types.ModuleType("astrbot.core.utils")
+            reg_mod = types.ModuleType("astrbot.core.utils.active_event_registry")
+            reg_mod.active_event_registry = registry
+            prev_utils = sys.modules.get("astrbot.core.utils")
+            prev_reg = sys.modules.get("astrbot.core.utils.active_event_registry")
+            sys.modules["astrbot.core.utils"] = utils_pkg
+            sys.modules["astrbot.core.utils.active_event_registry"] = reg_mod
+            try:
+                self.mod.Main._request_stop_event(recalled_ev)
+            finally:
+                if prev_utils is None:
+                    sys.modules.pop("astrbot.core.utils", None)
+                else:
+                    sys.modules["astrbot.core.utils"] = prev_utils
+                if prev_reg is None:
+                    sys.modules.pop("astrbot.core.utils.active_event_registry", None)
+                else:
+                    sys.modules["astrbot.core.utils.active_event_registry"] = prev_reg
+
+            self.assertTrue(recalled_ev.stopped)
+            self.assertTrue(recalled_ev.extras["agent_stop_requested"])
+            self.assertTrue(signal_recalled.is_set())
+            self.assertEqual(recalled_calls, ["stopped"])
+            self.assertEqual(cancelled_tasks, [task_recalled])
+            self.assertFalse(signal_sibling.is_set())
+            self.assertEqual(sibling_calls, [])
+            self.assertFalse(task_sibling.cancelled())
+        finally:
+            for t in (task_recalled, task_sibling):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(task_recalled, task_sibling, return_exceptions=True)
+
 
 if __name__ == "__main__":
     unittest.main()

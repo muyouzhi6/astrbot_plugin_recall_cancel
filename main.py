@@ -60,7 +60,7 @@ BOT_RESPONSE_POLICIES: Final = frozenset(
 )
 
 # 插件版本
-PLUGIN_VERSION: Final = "2.1.3"
+PLUGIN_VERSION: Final = "2.1.4"
 
 
 # ============================================================================
@@ -636,6 +636,30 @@ class Main(star.Star):
         except Exception:
             pass
         event.stop_event()
+        try:
+            from astrbot.core.utils.active_event_registry import active_event_registry
+
+            get_signal = getattr(
+                active_event_registry, "get_background_stop_signal", None
+            )
+            if callable(get_signal):
+                get_signal(event).set()
+            callbacks = getattr(active_event_registry, "_agent_stop_callbacks", None)
+            if isinstance(callbacks, dict):
+                for callback in tuple(callbacks.get(event, ())):
+                    try:
+                        callback()
+                    except Exception:
+                        pass
+            bg_tasks = getattr(active_event_registry, "_background_tasks", None)
+            cancel_bg = getattr(active_event_registry, "cancel_background_task", None)
+            umo = getattr(event, "unified_msg_origin", None)
+            if isinstance(bg_tasks, dict) and callable(cancel_bg) and umo:
+                for task, owner in list(bg_tasks.get(umo, {}).items()):
+                    if owner is event:
+                        cancel_bg(task)
+        except Exception:
+            pass
 
     @staticmethod
     def _get_response_preview(resp: LLMResponse) -> str | None:
